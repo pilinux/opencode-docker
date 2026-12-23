@@ -16,24 +16,24 @@ jobs:
       contents: read
       packages: read
     outputs:
-      needs_update: ${{ steps.compare.outputs.needs_update }}
-      version: ${{ steps.release.outputs.version }}
+      targets: ${{ steps.compare.outputs.targets }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Get latest release
+      - name: Get latest releases
         id: release
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const { data } = await github.rest.repos.getLatestRelease({
-              owner: 'anomalyco',
-              repo: 'opencode'
-            });
-            const tag = data.tag_name;
-            const version = tag.startsWith('v') ? tag.slice(1) : tag;
-            core.setOutput('version', version);
+        run: |
+          # v1 is published as opencode-ai, v2 and later as @opencode/cli
+          V1_VERSION="$(npm view opencode-ai version)"
+          V2_VERSION="$(npm view @opencode/cli version)"
+          echo "v1 latest: $V1_VERSION, v2 latest: $V2_VERSION"
+          if ! echo "$V1_VERSION" | grep -Eq '^1\.[0-9]+\.[0-9]+$' || ! echo "$V2_VERSION" | grep -Eq '^2\.[0-9]+\.[0-9]+$'; then
+            echo "Unexpected opencode versions: v1='$V1_VERSION' v2='$V2_VERSION'" >&2
+            exit 1
+          fi
+          echo "v1_version=$V1_VERSION" >> "$GITHUB_OUTPUT"
+          echo "v2_version=$V2_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
@@ -42,40 +42,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Get current image version
-        id: current
-        run: |
-          read_image_version() {
-            docker run --rm "ghcr.io/pilinux/opencode:$1" opencode --version 2>/dev/null \
-              | sed -n 's/^v//; /^[0-9]\+\.[0-9]\+\.[0-9]\+$/p' \
-              | tail -1
-          }
-
-          TARGET_VERSION="${{ steps.release.outputs.version }}"
-          PUBLISHED_LATEST_VERSION="$(read_image_version latest)"
-          PUBLISHED_TARGET_VERSION="$(read_image_version "$TARGET_VERSION")"
-
-          echo "published_latest_version=$PUBLISHED_LATEST_VERSION" >> "$GITHUB_OUTPUT"
-          echo "published_target_version=$PUBLISHED_TARGET_VERSION" >> "$GITHUB_OUTPUT"
-
       - name: Compare versions
         id: compare
         run: |
-          TARGET_VERSION="${{ steps.release.outputs.version }}"
-          PUBLISHED_LATEST_VERSION="${{ steps.current.outputs.published_latest_version }}"
-          PUBLISHED_TARGET_VERSION="${{ steps.current.outputs.published_target_version }}"
-          if [ "$PUBLISHED_LATEST_VERSION" != "$TARGET_VERSION" ] || [ "$PUBLISHED_TARGET_VERSION" != "$TARGET_VERSION" ]; then
-            echo "needs_update=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "needs_update=false" >> "$GITHUB_OUTPUT"
+          # `opencode --version` prints "1.2.3" on v1 and "opencode v2.3.4" on v2
+          read_image_version() {
+            docker run --rm "ghcr.io/pilinux/opencode:$1" opencode --version 2>/dev/null \
+              | sed -n 's/^opencode //; s/^v//; /^[0-9]\+\.[0-9]\+\.[0-9]\+$/p' \
+              | tail -1
+          }
+
+          V1_VERSION="${{ steps.release.outputs.v1_version }}"
+          V2_VERSION="${{ steps.release.outputs.v2_version }}"
+          TARGETS='[]'
+
+          # v1 keeps receiving version tags, but never the latest tag
+          if [ "$(read_image_version "$V1_VERSION")" != "$V1_VERSION" ]; then
+            TARGETS="$(echo "$TARGETS" | jq -c --arg v "$V1_VERSION" '. + [{version: $v, latest: false}]')"
           fi
+
+          # only v2 gets the latest tag
+          if [ "$(read_image_version latest)" != "$V2_VERSION" ] || [ "$(read_image_version "$V2_VERSION")" != "$V2_VERSION" ]; then
+            TARGETS="$(echo "$TARGETS" | jq -c --arg v "$V2_VERSION" '. + [{version: $v, latest: true}]')"
+          fi
+
+          echo "targets: $TARGETS"
+          echo "targets=$TARGETS" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
-    if: needs.check.outputs.needs_update == 'true'
+    if: needs.check.outputs.targets != '[]'
     strategy:
       fail-fast: false
       matrix:
+        target: ${{ fromJSON(needs.check.outputs.targets) }}
         platform:
           - linux/amd64
           - linux/arm64
@@ -117,7 +117,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           build-args: |
-            OPENCODE_VERSION=${{ needs.check.outputs.version }}
+            OPENCODE_VERSION=${{ matrix.target.version }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=ghcr.io/pilinux/opencode,push-by-digest=true,name-canonical=true,push=true
 
@@ -130,14 +130,18 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@v6
         with:
-          name: digests-${{ steps.prepare.outputs.platform_pair }}
+          name: digests-${{ matrix.target.version }}-${{ steps.prepare.outputs.platform_pair }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
 
   merge:
     needs: [check, build]
-    if: needs.check.outputs.needs_update == 'true'
+    if: needs.check.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.check.outputs.targets) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -147,7 +151,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: /tmp/digests
-          pattern: digests-*
+          pattern: digests-${{ matrix.target.version }}-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
@@ -164,10 +168,10 @@ jobs:
         working-directory: /tmp/digests
         run: |
           docker buildx imagetools create \
-            -t ghcr.io/pilinux/opencode:${{ needs.check.outputs.version }} \
-            -t ghcr.io/pilinux/opencode:latest \
+            -t ghcr.io/pilinux/opencode:${{ matrix.target.version }} \
+            ${{ matrix.target.latest && '-t ghcr.io/pilinux/opencode:latest' || '' }} \
             $(printf 'ghcr.io/pilinux/opencode@sha256:%s ' *)
 
       - name: Inspect image
         run: |
-          docker buildx imagetools inspect ghcr.io/pilinux/opencode:${{ needs.check.outputs.version }}
+          docker buildx imagetools inspect ghcr.io/pilinux/opencode:${{ matrix.target.version }}

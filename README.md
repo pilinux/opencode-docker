@@ -4,7 +4,11 @@ This repository provides a Docker image for running [OpenCode](https://github.co
 The image is automatically built and updated via GitHub Actions whenever a new release of OpenCode is published.
 
 Published images are available on GitHub Container Registry at `ghcr.io/pilinux/opencode`,
-tagged with the corresponding OpenCode version (e.g., `ghcr.io/pilinux/opencode:1.2.5`) and `latest`.
+tagged with the corresponding OpenCode version (e.g., `ghcr.io/pilinux/opencode:2.5.1`) and `latest`.
+
+Both OpenCode v1 and v2 are built. `latest` always points to the newest v2 release,
+while v1 releases keep receiving their version tags only (e.g., `ghcr.io/pilinux/opencode:1.19.6`).
+To stay on v1, pin a `1.x.y` tag instead of using `latest`.
 
 List of available versions can be found on the [GitHub Container Registry page](https://github.com/pilinux/opencode-docker/pkgs/container/opencode).
 
@@ -30,8 +34,8 @@ This will start the OpenCode web interface on `http://localhost:4096`.
 - `TZ` - Timezone setting
 - `PUID` - User ID the OpenCode server runs as (default: `1000`)
 - `PGID` - Group ID the OpenCode server runs as (default: `1000`)
-- `OPENCODE_SERVER_USERNAME` - Server username
-- `OPENCODE_SERVER_PASSWORD` - Server password
+- `OPENCODE_SERVER_USERNAME` - Server username (v1 only; v2 always uses `opencode`)
+- `OPENCODE_SERVER_PASSWORD` - Server password (v2 generates a random one and prints it to the logs if unset)
 
 ### User and Group IDs (PUID/PGID)
 
@@ -102,7 +106,7 @@ For example, to whitelist specific models for the GitHub Copilot provider, you c
 ## Building
 
 The Docker image is built for both `linux/amd64` and `linux/arm64` architectures.
-Images are automatically pushed to GitHub Container Registry (`ghcr.io/pilinux/opencode`) with version tags matching OpenCode releases and a `latest` tag for the most recent release.
+Images are automatically pushed to GitHub Container Registry (`ghcr.io/pilinux/opencode`) with version tags matching OpenCode releases and a `latest` tag for the most recent v2 release.
 
 ## Contributing
 

@@ -1,9 +1,7 @@
-name: opencode
-
+name: dev
 services:
   opencode:
-    image: ghcr.io/pilinux/opencode:2.2.4
-    init: true
+    image: ghcr.io/pilinux/opencode:1.2.5
     container_name: opencode
 
     # listen on all interfaces INSIDE the container
@@ -13,13 +11,9 @@ services:
       - "172.17.0.1:4096:4096"
 
     volumes:
-      - ./data:/home/opencode/.local/share/opencode
-      - ./state:/home/opencode/.local/state/opencode
-      - ./config:/home/opencode/.config/opencode
-      - ./cache:/home/opencode/.cache/opencode
-      - ./workspace:/workspace
-
-    working_dir: /workspace
+      - ./data/share:/home/opencode/.local/share/opencode
+      - ./data/state:/home/opencode/.local/state/opencode
+      - ./data/config:/home/opencode/.config/opencode
 
     environment:
       - TZ=${TZ}
@@ -30,5 +24,3 @@ services:
       - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD}
 
     restart: unless-stopped
-
-    network_mode: bridge    

@@ -1,4 +1,4 @@
-FROM node:24.21.0-bookworm
+FROM node:24.24.0-bookworm
 
 ARG OPENCODE_VERSION=latest
 
@@ -9,9 +9,15 @@ WORKDIR /app
 RUN uname -m
 
 # install opencode globally
-RUN npm i -g "opencode-ai@${OPENCODE_VERSION}" && \
+# v1 is published as opencode-ai, v2 and later as @opencode/cli
+RUN case "${OPENCODE_VERSION}" in \
+    0.* | 1.*) opencode_package="opencode-ai" ;; \
+    *) opencode_package="@opencode/cli" ;; \
+  esac && \
+  npm i -g --allow-scripts="${opencode_package}" "${opencode_package}@${OPENCODE_VERSION}" && \
   installed_version_raw="$(opencode --version)" && \
-  installed_version="${installed_version_raw#v}" && \
+  installed_version="${installed_version_raw#opencode }" && \
+  installed_version="${installed_version#v}" && \
   echo "Installed opencode version: ${installed_version}" && \
   if [ "${OPENCODE_VERSION}" != "latest" ] && [ "${installed_version}" != "${OPENCODE_VERSION}" ]; then \
     echo "Expected opencode version ${OPENCODE_VERSION}, got ${installed_version}" >&2; \

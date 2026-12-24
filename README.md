@@ -4,7 +4,7 @@ This repository provides a Docker image for running [OpenCode](https://github.co
 The image is automatically built and updated via GitHub Actions whenever a new release of OpenCode is published.
 
 Published images are available on GitHub Container Registry at `ghcr.io/pilinux/opencode`,
-tagged with the corresponding OpenCode version (e.g., `ghcr.io/pilinux/opencode:2.5.1`) and `latest`.
+tagged with the corresponding OpenCode version (e.g., `ghcr.io/pilinux/opencode:2.6.7`) and `latest`.
 
 Both OpenCode v1 and v2 are built. `latest` always points to the newest v2 release,
 while v1 releases keep receiving their version tags only (e.g., `ghcr.io/pilinux/opencode:1.19.6`).
@@ -25,43 +25,64 @@ You can run the OpenCode server using the provided `docker-compose.yml`:
 docker compose up -d
 ```
 
-This will start the OpenCode web interface on `http://localhost:4096`.
+The container runs `opencode serve --hostname 0.0.0.0 --port 4096` by default and exposes port `4096`,
+so the OpenCode web interface is available on `http://localhost:4096`.
+To use different serve options, override the command (for example with `command:` in Compose).
 
 ## Configuration
 
-### Environment Variables
+### Build Arguments
 
-- `TZ` - Timezone setting
-- `PUID` - User ID the OpenCode server runs as (default: `1000`)
-- `PGID` - Group ID the OpenCode server runs as (default: `1000`)
-- `OPENCODE_SERVER_USERNAME` - Server username (v1 only; v2 always uses `opencode`)
-- `OPENCODE_SERVER_PASSWORD` - Server password (v2 generates a random one and prints it to the logs if unset)
+`OPENCODE_VERSION`, `OPENCODE_UID`, and `OPENCODE_GID` are **build-time** arguments, not runtime environment variables:
 
-### User and Group IDs (PUID/PGID)
+- `OPENCODE_VERSION` - OpenCode version to install (default: `2.6.7`; `latest` is also supported).
+  `0.*` and `1.*` install `opencode-ai`, while `latest` and `2.*` install `@opencode/cli`.
+  Other major versions are rejected, and the installed version is verified against the requested one (unless `latest`).
+- `OPENCODE_UID` - UID of the `opencode` user in the image (default: `1000`).
+- `OPENCODE_GID` - GID of the `opencode` group in the image (default: `1000`).
 
-The container starts as root, remaps the internal `opencode` user to `PUID`/`PGID`,
-fixes the ownership of the mounted data directories if needed, and then drops privileges
-before starting OpenCode. This keeps bind-mounted host directories (e.g. `./data`) writable
-regardless of which user owns them on the host.
+Both `OPENCODE_UID` and `OPENCODE_GID` must be numeric and non-zero, and must not collide with an
+existing UID/GID in the base image.
 
-Set `PUID`/`PGID` in `.env` (see `.env.sample`) to the IDs of the host user that should own the data.
-You can look them up with:
+### User and Group IDs
+
+The container starts directly as the non-root `opencode` user (`HOME=/home/opencode`) with the
+UID/GID baked into the image (default `1000:1000`). The entrypoint only verifies that the execution
+identity matches `OPENCODE_UID`/`OPENCODE_GID` and that `$HOME` is a writable directory, then runs
+the container command. OpenCode is never run as root, and no runtime user remapping or `chown` takes place.
+
+Because the container does not change ownership at startup, host directories bind-mounted into
+`/home/opencode` must already be writable by the image's UID/GID. By default, make `./data` owned by
+`1000:1000` on the host:
 
 ```bash
-id -u  # PUID
-id -g  # PGID
+sudo chown -R 1000:1000 ./data
+```
+
+If your host user has a different UID/GID, rebuild the image with matching values instead of setting
+`user:` at runtime (the entrypoint rejects an identity that differs from the build arguments):
+
+```bash
+docker build \
+  --build-arg OPENCODE_UID="$(id -u)" \
+  --build-arg OPENCODE_GID="$(id -g)" \
+  -t opencode:local .
 ```
 
 Notes:
 
-- `PUID`/`PGID` must be numeric and must not be `0`; OpenCode is never run as root.
-- Ownership is only changed when something differs, so restarts stay fast.
-- Images before this change ran as UID/GID `1001`. On the first start with the default
-  `PUID`/`PGID`, existing files in `./data` are re-owned to `1000:1000`.
-  Set `PUID=1001` and `PGID=1001` to keep the previous ownership.
-- For hardened setups (`read_only: true`, `cap_drop: [ALL]`) the root remapping step cannot run.
-  Use `user: "<uid>:<gid>"` instead of `PUID`/`PGID`, and make sure the mounted directories
-  are already owned by that user.
+- Earlier images started as root and used the runtime `PUID`/`PGID` variables to remap the user and
+  fix ownership of mounted directories. `PUID`/`PGID` are no longer read; remove them from your
+  Compose configuration and `.env`.
+- Legacy images (before `PUID`/`PGID` was introduced) ran as UID/GID `1001`. If you have existing
+  `./data` files owned by `1001:1001`, either re-own them to `1000:1000` or rebuild with
+  `--build-arg OPENCODE_UID=1001 --build-arg OPENCODE_GID=1001`.
+
+### Environment Variables
+
+- `TZ` - Timezone setting
+- `OPENCODE_SERVER_USERNAME` - Server username (v1 only; v2 always uses `opencode`)
+- `OPENCODE_SERVER_PASSWORD` - Server password (v2 generates a random one and prints it to the logs if unset)
 
 ### Volumes
 
@@ -70,6 +91,9 @@ For persistent data and configuration, the following volumes can be mounted:
 - `./data/share:/home/opencode/.local/share/opencode` - For shared data, including `auth.json` for LLM provider pre-configuration
 - `./data/state:/home/opencode/.local/state/opencode`
 - `./data/config:/home/opencode/.config/opencode` - For configuration files, including `opencode.json` for OpenCode pre-configuration
+- `./data/cache:/home/opencode/.cache/opencode` - For cached data
+
+The image's working directory is `/workspaces`; mount your projects there if you want OpenCode to access them.
 
 ### LLM Provider Authentication
 
@@ -107,6 +131,16 @@ For example, to whitelist specific models for the GitHub Copilot provider, you c
 
 The Docker image is built for both `linux/amd64` and `linux/arm64` architectures.
 Images are automatically pushed to GitHub Container Registry (`ghcr.io/pilinux/opencode`) with version tags matching OpenCode releases and a `latest` tag for the most recent v2 release.
+
+To build locally with a specific version or UID/GID, pass the corresponding build arguments:
+
+```bash
+docker build \
+  --build-arg OPENCODE_VERSION=2.6.7 \
+  --build-arg OPENCODE_UID=1000 \
+  --build-arg OPENCODE_GID=1000 \
+  -t opencode:local .
+```
 
 ## Contributing
 

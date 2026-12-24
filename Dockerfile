@@ -1,45 +1,101 @@
+
 FROM node:24.24.0-bookworm
 
-ARG OPENCODE_VERSION=latest
+ARG OPENCODE_VERSION=2.6.7
+ARG OPENCODE_UID=1000
+ARG OPENCODE_GID=1000
 
-# set working directory
-WORKDIR /app
+# --------------------------------------------------
+# Validate UID/GID and check for collisions
+# --------------------------------------------------
+RUN set -eu; \
+    for id in "${OPENCODE_UID}" "${OPENCODE_GID}"; do \
+      case "$id" in \
+        '' | *[!0-9]*) echo "ERROR: Invalid UID/GID: $id" >&2; exit 1 ;; \
+      esac; \
+      if [ "$id" -eq 0 ]; then \
+        echo "ERROR: UID/GID 0 is not allowed" >&2; exit 1; \
+      fi; \
+    done; \
+    if getent passwd "${OPENCODE_UID}" >/dev/null 2>&1 && \
+       [ "$(getent passwd "${OPENCODE_UID}" | cut -d: -f1)" != "node" ]; then \
+      echo "ERROR: UID ${OPENCODE_UID} is already in use" >&2; exit 1; \
+    fi; \
+    if getent group "${OPENCODE_GID}" >/dev/null 2>&1 && \
+       [ "$(getent group "${OPENCODE_GID}" | cut -d: -f1)" != "node" ]; then \
+      echo "ERROR: GID ${OPENCODE_GID} is already in use" >&2; exit 1; \
+    fi
 
-# check architecture
-RUN uname -m
+# --------------------------------------------------
+# Install OpenCode
+# --------------------------------------------------
+# --------------------------------------------------
+# Install OpenCode globally
+# v1: opencode-ai
+# v2+: @opencode/cli
+# --------------------------------------------------
+RUN set -eu; \
+    case "${OPENCODE_VERSION}" in \
+      0.* | 1.*) opencode_package="opencode-ai" ;; \
+      latest | 2.* ) opencode_package="@opencode/cli" ;; \
+      *) echo "Unsupported OpenCode version: ${OPENCODE_VERSION}" >&2; exit 1 ;; \
+    esac; \
+    npm install --global --no-audit --no-fund \
+      --allow-scripts="${opencode_package}" \
+      "${opencode_package}@${OPENCODE_VERSION}"; \
+    installed_version_raw="$(opencode --version)"; \
+    installed_version="$(printf '%s\n' "$installed_version_raw" \
+      | sed -E 's/^opencode[[:space:]]+v?//')"; \
+    echo "Installed OpenCode version: ${installed_version}"; \
+    if [ "${OPENCODE_VERSION}" != "latest" ] && \
+       [ "${installed_version}" != "${OPENCODE_VERSION}" ]; then \
+      echo "Expected ${OPENCODE_VERSION}, got ${installed_version}" >&2; \
+      exit 1; \
+    fi
 
-# install opencode globally
-# v1 is published as opencode-ai, v2 and later as @opencode/cli
-RUN case "${OPENCODE_VERSION}" in \
-    0.* | 1.*) opencode_package="opencode-ai" ;; \
-    *) opencode_package="@opencode/cli" ;; \
-  esac && \
-  npm i -g --allow-scripts="${opencode_package}" "${opencode_package}@${OPENCODE_VERSION}" && \
-  installed_version_raw="$(opencode --version)" && \
-  installed_version="${installed_version_raw#opencode }" && \
-  installed_version="${installed_version#v}" && \
-  echo "Installed opencode version: ${installed_version}" && \
-  if [ "${OPENCODE_VERSION}" != "latest" ] && [ "${installed_version}" != "${OPENCODE_VERSION}" ]; then \
-    echo "Expected opencode version ${OPENCODE_VERSION}, got ${installed_version}" >&2; \
-    exit 1; \
-  fi
+# --------------------------------------------------
+# Configure dedicated user
+# Rename existing node user/group (1000:1000)
+# --------------------------------------------------
+RUN groupmod --gid "${OPENCODE_GID}" node && \
+    usermod --uid "${OPENCODE_UID}" node && \
+    groupmod --new-name opencode node && \
+    usermod --login opencode \
+            --home /home/opencode \
+            --move-home node
 
-# non-root user (recommended)
-# replace the base image's node user so that opencode owns UID/GID 1000
-RUN userdel -r node && \
-  groupadd -g 1000 opencode && \
-  useradd -m -u 1000 -g opencode -s /bin/bash opencode
+# --------------------------------------------------
+# Create OpenCode directories
+# --------------------------------------------------
+RUN mkdir -p \
+      /home/opencode/.local/share/opencode \
+      /home/opencode/.local/state/opencode \
+      /home/opencode/.config/opencode \
+      /home/opencode/.cache/opencode \
+      /workspaces && \
+    chown -R "${OPENCODE_UID}:${OPENCODE_GID}" \
+      /home/opencode /workspaces
 
-# create necessary directories and set permissions
-RUN mkdir -p /home/opencode/.local/share/opencode/ && \
-  mkdir -p /home/opencode/.local/state/opencode && \
-  mkdir -p /home/opencode/.config/opencode/ && \
-  chown -R opencode:opencode /home/opencode
+# --------------------------------------------------
+# Environment
+# --------------------------------------------------
+ENV HOME=/home/opencode \
+    USER=opencode \
+    LOGNAME=opencode \
+    OPENCODE_UID=${OPENCODE_UID} \
+    OPENCODE_GID=${OPENCODE_GID}
 
-# the entrypoint starts as root, remaps opencode to PUID/PGID and drops privileges
+WORKDIR /workspaces
+
+# --------------------------------------------------
+# Entrypoint
+# --------------------------------------------------
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
+USER ${OPENCODE_UID}:${OPENCODE_GID}
 
-# docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/pilinux/opencode:0.0.1 --output type=docker .
+EXPOSE 4096
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+
+CMD ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]

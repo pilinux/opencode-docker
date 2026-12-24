@@ -1,11 +1,10 @@
 name: dev
 services:
   opencode:
-    image: ghcr.io/pilinux/opencode:1.2.5
+    image: ghcr.io/pilinux/opencode:2.6.7
     container_name: opencode
 
-    # listen on all interfaces INSIDE the container
-    # command: opencode serve --hostname 0.0.0.0 --port 4096
+    # default CMD: opencode serve --hostname 0.0.0.0 --port 4096
 
     ports:
       - "172.17.0.1:4096:4096"
@@ -14,13 +13,12 @@ services:
       - ./data/share:/home/opencode/.local/share/opencode
       - ./data/state:/home/opencode/.local/state/opencode
       - ./data/config:/home/opencode/.config/opencode
+      - ./data/cache:/home/opencode/.cache/opencode
 
     environment:
       - TZ=${TZ}
-      # host UID/GID that should own ./data (see `id -u` / `id -g`)
-      - PUID=${PUID:-1000}
-      - PGID=${PGID:-1000}
-      - OPENCODE_SERVER_USERNAME=${OPENCODE_SERVER_USERNAME}
+      # v1 only (v2 always uses `opencode`):
+      # - OPENCODE_SERVER_USERNAME=${OPENCODE_SERVER_USERNAME}
       - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD}
 
     restart: unless-stopped
